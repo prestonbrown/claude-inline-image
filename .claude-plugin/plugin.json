@@ -1,0 +1,7 @@
+{
+  "name": "inline-image",
+  "version": "0.3.0",
+  "description": "Images and videos inline in the terminal: pasted images, Read images, /play, /img, and show_image/show_video with compare and history",
+  "types": "./types/index.d.ts",
+  "license": "MIT"
+}

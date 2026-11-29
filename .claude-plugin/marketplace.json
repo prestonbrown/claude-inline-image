@@ -1,0 +1,5 @@
+{
+  "name": "claude-inline-image",
+  "owner": { "name": "prestonbrown" },
+  "plugins": [{ "name": "inline-image", "source": "./" }]
+}
