@@ -21,7 +21,7 @@ const keyOf = (n: Node) => n.key ?? (n.props?.key as string | undefined)
 const images = (tree: unknown) => walk(tree).filter(n => n.type === 'Image')
 const keys = (tree: unknown) => walk(tree).map(keyOf).filter(Boolean) as string[]
 
-async function shownRow($: any, on: any, columns: number, input: Record<string, unknown>, files: Record<string, string>, extra: { tmux?: 'on' | 'off'; remote?: string; sshConnection?: string; copyFails?: string } = {}) {
+async function shownRow($: any, on: any, columns: number, input: Record<string, unknown>, files: Record<string, string>, extra: { tmux?: 'on' | 'off'; remote?: string; sshConnection?: string; copyFails?: string; os?: 'Darwin' | 'Linux' } = {}) {
   const w = boot(on, { files, ...extra })
   await start($)
   const id = `tu-${columns}-${Math.round(Math.random() * 1e9)}`
@@ -134,6 +134,14 @@ test('Open and Reveal run the platform command on the original file', async ($, 
   await mounted.press({ key: 'reveal' })
   const ran = w.runs.filter(r => r[0] === 'open').map(r => r.join(' '))
   expect(ran).toEqual(['open /s/a.png', 'open -R /s/a.png'])
+})
+
+test('on Linux Open and Reveal hand the file and its folder to the desktop opener', async ($, on) => {
+  const { mounted, w } = await shownRow($, on, 120, { path: '/s/a.png' }, { '/s/a.png': PNG_800X480 }, { os: 'Linux' })
+  await mounted.press({ key: 'open' })
+  await mounted.press({ key: 'reveal' })
+  const ran = w.runs.filter(r => String(r[1]).endsWith('/scripts/desktop-open.sh')).map(r => r[2])
+  expect(ran).toEqual(['/s/a.png', '/s'])
 })
 
 const copyRuns = (w: { runs: string[][] }) => w.runs.filter(r => r[0] === 'python3' && String(r[2]).endsWith('/scripts/copy-picture.py'))

@@ -405,7 +405,10 @@ async function drawViewer($: EngineInterface, ui: Ui, s: Session, shown: Shown, 
   }
   for (const side of plan.sides) sources[side.key] = await sourceOf($, s.ctx, await frameReady($, s.ctx, side.view, side.frame, site), remote, !side.view.frames)
   const source = shown.origin ?? shown.source ?? shown.path
-  const reveal = s.ctx.mac ? ['open', '-R', source] : ['xdg-open', source.replace(/\/[^/]*$/, '') || '/']
+  // The desktop's opener; on Linux through desktop-open.sh, since xdg-open can
+  // hold the viewer in the foreground until run() times out and kills it.
+  const desktop = (target: string) => s.ctx.mac ? ['open', target] : ['sh', `${s.ctx.root}/scripts/desktop-open.sh`, target]
+  const reveal = s.ctx.mac ? ['open', '-R', source] : desktop(source.replace(/\/[^/]*$/, '') || '/')
   // Copy takes the right-hand picture (Updated in Compare); a playing video's
   // frame is read at the press, since frames swap without a redraw.
   const main = plan.sides[plan.sides.length - 1]!
@@ -415,7 +418,7 @@ async function drawViewer($: EngineInterface, ui: Ui, s: Session, shown: Shown, 
     toggle: () => togglePlay($, s, site, shown, inPane),
     seek: f => seekTo($, s, site, shown, f),
     redraw: () => redraw($, site),
-    open: remote ? undefined : () => void $.process.run([s.ctx.mac ? 'open' : 'xdg-open', source]).catch(() => undefined),
+    open: remote ? undefined : () => void $.process.run(desktop(source)).catch(() => undefined),
     reveal: remote ? undefined : () => void $.process.run(reveal).catch(() => undefined),
   })
 }
