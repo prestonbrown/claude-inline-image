@@ -397,11 +397,13 @@ async function drawViewer($: EngineInterface, ui: Ui, s: Session, shown: Shown, 
   const remote = !!s.remoteHost
   const sources: Record<string, ImageSource> = {}
   // A converted picture lives in the frames cache, which a week or a reboot
-  // empties: make it again from the stored copy.
+  // empties: make it again from the stored copy. With that gone too there is
+  // nothing to draw, and the caller decides what stands in.
   for (const side of plan.sides) {
-    if (!side.view.frames && side.view.source && side.view.path !== side.view.source && !(await exists($, side.view.path))) {
-      side.view.path = (await prepareImage($, s.ctx, side.view.source, side.view.title)).path
-    }
+    if (side.view.frames || (await exists($, side.view.path))) continue
+    const from = side.view.source
+    if (!from || from === side.view.path || !(await exists($, from))) return null
+    side.view.path = (await prepareImage($, s.ctx, from, side.view.title)).path
   }
   for (const side of plan.sides) sources[side.key] = await sourceOf($, s.ctx, await frameReady($, s.ctx, side.view, side.frame, site), remote, !side.view.frames)
   const source = shown.origin ?? shown.source ?? shown.path
@@ -643,7 +645,8 @@ export const register: Register = on => {
     const shown = await read($, current)
     const s = session
     if (!shown || !s) return <ui.Text dimColor>Nothing to show yet. Run /img path/to/file</ui.Text>
-    return drawViewer($, ui, s, shown, IMG_PANE, true, { columns: e.viewport?.columns ?? 100, rows: e.viewport?.rows ?? 40 })
+    const tree = await drawViewer($, ui, s, shown, IMG_PANE, true, { columns: e.viewport?.columns ?? 100, rows: e.viewport?.rows ?? 40 })
+    return tree ?? <ui.Text dimColor>{`${shown.title} is no longer on disk.`}</ui.Text>
   })
 
   on('ui.close', { id: IMG_PANE }, ($, e, next) => {
@@ -728,6 +731,7 @@ export const register: Register = on => {
       startPlayback($, s, site, shown, false)
     }
     const tree = await drawViewer($, ui, s, shown, site, false, { columns: e.viewport?.columns ?? 100, rows: e.viewport?.rows ?? 40 })
+    if (!tree) return next(e)
     drawn.set(site, { key, tree })
     if (one.resend) {
       one.resend = false

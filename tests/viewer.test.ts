@@ -224,8 +224,8 @@ test('when the store cannot write, the row still draws and the result says it wa
   expect(images(await mounted.drawn()).length).toBe(1)
 })
 
-test('a row whose files vanished falls back to the engine drawing, not an error', async ($, on) => {
-  const w = boot(on, { tmux: 'on', remote: '10.0.0.9', files: { '/s/a.png': PNG_800X480 } })
+for (const where of ['local', 'over SSH'] as const) test(`${where}, a row whose files vanished falls back to the engine drawing, not an error`, async ($, on) => {
+  const w = boot(on, { tmux: 'on', ...(where === 'over SSH' ? { remote: '10.0.0.9' } : {}), files: { '/s/a.png': PNG_800X480 } })
   await start($)
   const out = resultOf(await $.tool.call({ tool: IMG, tool_use_id: 'gone', path: '/s/a.png' } as never))
   for (const k of [...w.files.keys()]) if (k.endsWith('.png') || k.endsWith('.bmp')) w.files.delete(k)
