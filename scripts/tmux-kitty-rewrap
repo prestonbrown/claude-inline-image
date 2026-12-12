@@ -14,10 +14,12 @@
 # A client attached over SSH cannot open a path on this machine, and not every
 # terminal honours q=2, so its "ENOENT: image not found" would be typed into
 # the pane once per frame. An image transmitted as a path (t=f, t=t, t=s) is
-# therefore read here and sent to remote clients as inline data (t=d). A path
-# that cannot be read sends remote clients nothing for that image, so no
-# command that could fail ever reaches them. Remote uploads of one image are
-# capped at kRemoteFps, since an SSH link is slower than a local socket.
+# therefore read here and sent to remote clients as inline data (t=d), and the
+# last upload of each image is kept, so a client that attaches later is sent
+# the picture before the first command naming it. A remote client is never
+# sent a command naming an image it does not hold, so no command that could
+# fail ever reaches it. Remote uploads of one image are capped at kRemoteFps,
+# since an SSH link is slower than a local socket.
 # Image ids are kitty-window-wide, so two panes drawing images under the same
 # id at once show each other's picture.
 # TMUX_KITTY_REWRAP_LOG=<file> logs each forwarded command's control part.
@@ -86,31 +88,77 @@ def inline(keys, data):
     return b''.join(out)
 
 
-unreadable = set()    # image ids remote clients never got
+# What each image's last upload looks like to a remote client, so a client that
+# attaches after the upload, or missed it, is sent the picture before any
+# command that names it. A remote client is never sent a command naming an
+# image it does not hold: its "image not found" would land in the pane.
+remote_upload = {}    # image id -> inline upload bytes for remote clients
+delivered = {}        # tty -> image ids that client holds
 last_remote = {}      # image id -> time of its last remote upload
+upload_id = None      # image id of a chunked direct upload still arriving
 
 
 def translate(body):
-    """(local command, remote command or b'') for one graphics command."""
+    """(local command, image id or None, remote upload bytes or None)."""
+    global upload_id
     keys, payload = parse(body)
     local = build(keys, payload)
     image = key(keys, b'i')
-    if key(keys, b't') in FILE_MEDIA and key(keys, b'a') in (None, b't', b'T', b'q'):
-        now = time.monotonic()
-        if image and now - last_remote.get(image, 0) < 1 / kRemoteFps and image not in unreadable:
-            return local, b''
-        data = read_media(keys, payload)
-        if data is None:
+    action = key(keys, b'a')
+    more = key(keys, b'm') == b'1'
+    if image is None and upload_id is not None:
+        # A continuation chunk of a direct upload names no image.
+        image = upload_id
+        remote_upload[image] = remote_upload.get(image, b'') + local
+        if more:
+            return local, image, b''
+        upload_id = None
+        return local, image, remote_upload[image]
+    if action in (None, b't', b'T') and payload:
+        if key(keys, b't') in FILE_MEDIA:
+            now = time.monotonic()
+            if image and now - last_remote.get(image, 0) < 1 / kRemoteFps and image in remote_upload:
+                return local, image, b''
+            data = read_media(keys, payload)
+            upload = inline(keys, data) if data is not None else None
             if image:
-                unreadable.add(image)
-            return local, b''
+                last_remote[image] = now
+                if upload is None:
+                    remote_upload.pop(image, None)
+                else:
+                    remote_upload[image] = upload
+            # A path a remote client cannot be given sends it nothing.
+            return local, image, upload or b''
         if image:
-            unreadable.discard(image)
-            last_remote[image] = now
-        return local, inline(keys, data)
-    if image and image in unreadable:
-        return local, b''
-    return local, local
+            remote_upload[image] = local
+            if more:
+                upload_id = image
+        return local, image, local if not more else b''
+    if action == b'd' and image and key(keys, b'd') in (b'I', b'i'):
+        # Deleting the image itself: nothing to resend afterwards.
+        remote_upload.pop(image, None)
+    return local, image, None
+
+
+def for_remote(tty, entry):
+    """The bytes one remote client gets for one command."""
+    local, image, upload = entry
+    have = delivered.setdefault(tty, set())
+    if image is None:
+        return local
+    if upload:
+        have.add(image)
+        return upload
+    if upload == b'':
+        # A chunk still arriving (sent whole with its last one), a throttled
+        # frame, or a path this client cannot be given.
+        return b''
+    if image in have:
+        return local
+    if image in remote_upload:
+        have.add(image)
+        return remote_upload[image] + local
+    return b''
 
 
 def is_remote(pid):
@@ -169,10 +217,9 @@ while chunk := sys.stdin.buffer.read1(65536):
     if ready:
         batch = held[:ready]
         del held[:ready]
-        local = b''.join(cmd for cmd, _ in batch)
-        remote = b''.join(cmd for _, cmd in batch)
+        local = b''.join(entry[0] for entry in batch)
         for tty, is_ssh in client_ttys():
-            data = remote if is_ssh else local
+            data = b''.join(for_remote(tty, e) for e in batch) if is_ssh else local
             if data:
                 send(tty, data)
     # Keep only a possibly unfinished escape for the next read.

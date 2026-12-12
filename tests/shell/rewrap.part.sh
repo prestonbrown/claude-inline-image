@@ -23,4 +23,12 @@ data = b"".join(c.partition(b";")[2] for c in cmds if b"m=" in c.partition(b";")
 sys.exit(base64.b64decode(data) != open(d + "/img.png", "rb").read())
 PY'
 check "rewrap: an unreadable path sends the SSH client nothing for that image" '! grep -aq "i=9" "$rw/remote.tty"'
+# A placement for a picture uploaded before this tap started (the SSH client
+# never got it) reaches only the local client; a direct chunked upload reaches
+# the SSH client whole, so its later placement is sent too.
+: > "$rw/local.tty"; : > "$rw/remote.tty"
+printf '\033_Ga=p,U=1,i=4294967295\033\\\033_Ga=t,i=11,f=100,m=1;AAAA\033\\\033_Gm=0;BBBB\033\\\033_Ga=p,i=11\033\\' \
+  | PATH="$rw/bin:$PATH" python3 "$root/scripts/tmux-kitty-rewrap" %0
+check "rewrap: a placement for a picture the SSH client never got stays local" 'grep -aq "i=4294967295" "$rw/local.tty" && ! grep -aq "i=4294967295" "$rw/remote.tty"'
+check "rewrap: a chunked direct upload and its placement reach the SSH client" 'grep -aq "BBBB" "$rw/remote.tty" && grep -aq "a=p,i=11" "$rw/remote.tty"'
 kill "$lpid" "$rpid" 2>/dev/null; wait "$lpid" "$rpid" 2>/dev/null
