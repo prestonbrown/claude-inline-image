@@ -1,0 +1,181 @@
+#!/usr/bin/env python3
+# Forwards a tmux pane's kitty graphics commands straight to the terminal that
+# draws it: tmux drops raw APC sequences, so the pane shows only the
+# placeholder cells unless the outer terminal is handed the image itself.
+#
+# Run as: tmux pipe-pane -O -t PANE 'tmux-kitty-rewrap #{pane_id}'
+#
+# pipe-pane is a read-only tap; this writes to each attached client's own tty,
+# never back into the pane, so nothing it writes is read again. Each command
+# goes out in ONE write(): the kernel holds the tty write lock for a whole
+# write, so tmux's own output cannot land inside it.
+#
+# Every command carries q=2: a reply would arrive at tmux as keyboard input.
+# A client attached over SSH cannot open a path on this machine, and not every
+# terminal honours q=2, so its "ENOENT: image not found" would be typed into
+# the pane once per frame. An image transmitted as a path (t=f, t=t, t=s) is
+# therefore read here and sent to remote clients as inline data (t=d). A path
+# that cannot be read sends remote clients nothing for that image, so no
+# command that could fail ever reaches them. Remote uploads of one image are
+# capped at kRemoteFps, since an SSH link is slower than a local socket.
+# Image ids are kitty-window-wide, so two panes drawing images under the same
+# id at once show each other's picture.
+# TMUX_KITTY_REWRAP_LOG=<file> logs each forwarded command's control part.
+import base64, os, re, subprocess, sys, time
+
+APC = re.compile(rb'\x1b_G(.*?)\x1b\\', re.S)
+FILE_MEDIA = (b'f', b't', b's')
+CHUNK = 4096          # base64 bytes per chunk, kitty's limit
+kRemoteFps = 12
+pane = sys.argv[1]
+log_path = os.environ.get('TMUX_KITTY_REWRAP_LOG')
+log = open(log_path, 'a', buffering=1) if log_path else None
+
+
+def parse(body):
+    control, _, payload = body.partition(b';')
+    keys = [kv for kv in control.split(b',') if kv and not kv.startswith(b'q=')]
+    return keys, payload
+
+
+def key(keys, name):
+    for kv in keys:
+        k, _, v = kv.partition(b'=')
+        if k == name:
+            return v
+    return None
+
+
+def build(keys, payload):
+    control = b','.join(keys + [b'q=2'])
+    if log:
+        log.write(f'{time.strftime("%H:%M:%S")} {control.decode(errors="replace")} payload={len(payload)}\n')
+    return b'\x1b_G' + control + (b';' + payload if payload else b'') + b'\x1b\\'
+
+
+def read_media(keys, payload):
+    """The bytes a path-transmitted image names, or None if they can't be read."""
+    try:
+        path = base64.b64decode(payload).decode()
+    except (ValueError, UnicodeDecodeError):
+        return None
+    if key(keys, b't') == b's':
+        path = '/dev/shm/' + path.lstrip('/')
+    try:
+        offset = int(key(keys, b'O') or 0)
+        size = int(key(keys, b'S') or 0)
+        with open(path, 'rb') as f:
+            f.seek(offset)
+            return f.read(size) if size else f.read()
+    except (OSError, ValueError):
+        return None
+
+
+def inline(keys, data):
+    """A path transmission rewritten as chunked inline data (t=d)."""
+    base = [kv for kv in keys if key([kv], b't') is None and key([kv], b'S') is None
+            and key([kv], b'O') is None and key([kv], b'm') is None]
+    encoded = base64.b64encode(data)
+    parts = [encoded[i:i + CHUNK] for i in range(0, len(encoded), CHUNK)] or [b'']
+    out = []
+    for n, part in enumerate(parts):
+        more = b'm=1' if n < len(parts) - 1 else b'm=0'
+        # Only the first chunk carries the full control keys.
+        ctl = base + [b't=d', more] if n == 0 else [more]
+        out.append(build(ctl, part))
+    return b''.join(out)
+
+
+unreadable = set()    # image ids remote clients never got
+last_remote = {}      # image id -> time of its last remote upload
+
+
+def translate(body):
+    """(local command, remote command or b'') for one graphics command."""
+    keys, payload = parse(body)
+    local = build(keys, payload)
+    image = key(keys, b'i')
+    if key(keys, b't') in FILE_MEDIA and key(keys, b'a') in (None, b't', b'T', b'q'):
+        now = time.monotonic()
+        if image and now - last_remote.get(image, 0) < 1 / kRemoteFps and image not in unreadable:
+            return local, b''
+        data = read_media(keys, payload)
+        if data is None:
+            if image:
+                unreadable.add(image)
+            return local, b''
+        if image:
+            unreadable.discard(image)
+            last_remote[image] = now
+        return local, inline(keys, data)
+    if image and image in unreadable:
+        return local, b''
+    return local, local
+
+
+def is_remote(pid):
+    try:
+        with open(f'/proc/{pid}/environ', 'rb') as f:
+            return any(v.startswith(b'SSH_CONNECTION=') for v in f.read().split(b'\0'))
+    except OSError:
+        return True
+
+
+def client_ttys():
+    """(tty, remote) for each client attached to this pane's session."""
+    session = subprocess.run(['tmux', 'display', '-p', '-t', pane, '#{session_id}'],
+                             capture_output=True, text=True).stdout.strip()
+    if not session:
+        return []
+    out = subprocess.run(['tmux', 'list-clients', '-t', session, '-F', '#{client_tty} #{client_pid}'],
+                         capture_output=True, text=True).stdout
+    clients = []
+    for line in out.splitlines():
+        parts = line.split()
+        if len(parts) == 2:
+            clients.append((parts[0], is_remote(parts[1])))
+    return clients
+
+
+def send(tty, data):
+    try:
+        fd = os.open(tty, os.O_WRONLY | os.O_NOCTTY)
+    except OSError:
+        return
+    try:
+        while data:
+            data = data[os.write(fd, data):]
+    except OSError:
+        pass
+    finally:
+        os.close(fd)
+
+
+# A chunked upload (m=1 ... m=0) is held until its last chunk and sent with
+# everything before it in one write: kitty drops the old picture when an upload
+# starts, so chunks arriving apart would let it draw a frame with no picture.
+held = []
+buf = b''
+while chunk := sys.stdin.buffer.read1(65536):
+    buf += chunk
+    end = 0
+    ready = None
+    for m in APC.finditer(buf):
+        body = m.group(1)
+        held.append(translate(body))
+        end = m.end()
+        if not re.search(rb'(^|,)m=1(,|;|$)', body.partition(b';')[0]):
+            ready = len(held)
+    if ready:
+        batch = held[:ready]
+        del held[:ready]
+        local = b''.join(cmd for cmd, _ in batch)
+        remote = b''.join(cmd for _, cmd in batch)
+        for tty, is_ssh in client_ttys():
+            data = remote if is_ssh else local
+            if data:
+                send(tty, data)
+    # Keep only a possibly unfinished escape for the next read.
+    tail = buf[end:]
+    start = tail.rfind(b'\x1b_G')
+    buf = tail[start:] if start != -1 else tail[-2:]

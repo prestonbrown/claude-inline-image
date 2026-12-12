@@ -35,6 +35,13 @@ claude plugin install inline-image --marketplace prestonbrown/claude-inline-imag
 
 - A terminal with kitty graphics: **Ghostty** or **kitty**.
 - Under tmux, passthrough on: `set -g allow-passthrough on`.
+- Under tmux, `scripts/tmux-kitty-rewrap` forwards each pane's pictures to the
+  terminals attached to its session. Start it per pane, e.g. from a
+  SessionStart hook:
+  `tmux pipe-pane -O -t "$TMUX_PANE" "/path/to/scripts/tmux-kitty-rewrap #{pane_id}"`.
+  A client attached over SSH gets each picture as inline data, since it can't
+  read this machine's files, and is sent nothing for a picture it can't be
+  given.
 - **ffmpeg** for videos, and on Linux for pictures other than PNG.
 - **ImageMagick** (`magick` or `convert`) for converting pasted and read
   images that aren't PNG.
