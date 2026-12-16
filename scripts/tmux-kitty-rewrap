@@ -25,9 +25,13 @@
 # TMUX_KITTY_REWRAP_LOG=<file> logs each forwarded command's control part.
 #
 # A program inside the pane may wrap its commands in tmux's passthrough
-# (ESC P tmux; ... ESC \\), which doubles every ESC inside it; the doubled ESC
-# before the terminator is dropped here so the command reaches kitty whole. A
-# command that still holds an ESC is malformed and is never forwarded: kitty
+# (ESC P tmux; ... ESC \\), which doubles every ESC inside it. tmux already
+# hands such a command to the clients itself, in order with the pane's other
+# output, so a local client is not sent it again: a second copy written beside
+# tmux's own output can land inside one of tmux's escape sequences and show up
+# as stray characters in a pane. It is still read, with its doubled terminator
+# ESC dropped, so SSH clients get pictures as above. A command that still holds
+# an ESC is malformed and is never forwarded: kitty
 # would log a parse error for each one. Dropped commands are reported to syslog
 # (or to TMUX_KITTY_REWRAP_ERRLOG=<file>): the first in full, then a count of
 # repeats at most once every kReportEverySecs.
@@ -199,7 +203,7 @@ def translate(body):
 
 def for_remote(tty, entry):
     """The bytes one remote client gets for one command."""
-    local, image, upload = entry
+    local, image, upload, _ = entry
     have = delivered.setdefault(tty, set())
     if image is None:
         return local
@@ -271,13 +275,14 @@ while chunk := sys.stdin.buffer.read1(65536):
         if body is None:
             reporter.malformed(m.group(1))
             continue
-        held.append(translate(body))
+        wrapped = m.start() > 0 and buf[m.start() - 1] == 0x1b
+        held.append(translate(body) + (wrapped,))
         if not re.search(rb'(^|,)m=1(,|;|$)', body.partition(b';')[0]):
             ready = len(held)
     if ready:
         batch = held[:ready]
         del held[:ready]
-        local = b''.join(entry[0] for entry in batch)
+        local = b''.join(entry[0] for entry in batch if not entry[3])
         for tty, is_ssh in client_ttys():
             data = b''.join(for_remote(tty, e) for e in batch) if is_ssh else local
             if data:
@@ -285,5 +290,7 @@ while chunk := sys.stdin.buffer.read1(65536):
     # Keep only a possibly unfinished escape for the next read.
     tail = buf[end:]
     start = tail.rfind(b'\x1b_G')
+    if start > 0 and tail[start - 1] == 0x1b:
+        start -= 1      # keep a passthrough command's doubled ESC with it
     buf = tail[start:] if start != -1 else tail[-2:]
 reporter.flush(final=True)
