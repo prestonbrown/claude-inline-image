@@ -31,4 +31,13 @@ printf '\033_Ga=p,U=1,i=4294967295\033\\\033_Ga=t,i=11,f=100,m=1;AAAA\033\\\033_
   | PATH="$rw/bin:$PATH" python3 "$root/scripts/tmux-kitty-rewrap" %0
 check "rewrap: a placement for a picture the SSH client never got stays local" 'grep -aq "i=4294967295" "$rw/local.tty" && ! grep -aq "i=4294967295" "$rw/remote.tty"'
 check "rewrap: a chunked direct upload and its placement reach the SSH client" 'grep -aq "BBBB" "$rw/remote.tty" && grep -aq "a=p,i=11" "$rw/remote.tty"'
+# A command wrapped in tmux passthrough arrives with its ESCs doubled; it is
+# forwarded whole, and a command that still holds an ESC is dropped and
+# reported once, then as a count of repeats.
+: > "$rw/local.tty"; : > "$rw/remote.tty"; : > "$rw/err.log"
+printf '\033Ptmux;\033\033_Ga=p,U=1,i=21\033\033\\\033\\\033_Ga=p,i=22\033x\033\\\033_Ga=p,i=23\033x\033\\\033_Ga=p,i=24\033x\033\\' \
+  | TMUX_KITTY_REWRAP_ERRLOG="$rw/err.log" PATH="$rw/bin:$PATH" python3 "$root/scripts/tmux-kitty-rewrap" %0
+check "rewrap: a passthrough-wrapped command reaches the client without a stray ESC" 'grep -aq "a=p,U=1,i=21,q=2" "$rw/local.tty"'
+check "rewrap: a command holding an ESC is never forwarded" '! grep -aq "i=2[234]" "$rw/local.tty"'
+check "rewrap: the first malformed command is reported, the rest as one count" '[ "$(grep -c "dropped a malformed" "$rw/err.log")" = 1 ] && grep -q "i=22" "$rw/err.log" && grep -q "last message repeated 2 times" "$rw/err.log"'
 kill "$lpid" "$rpid" 2>/dev/null; wait "$lpid" "$rpid" 2>/dev/null

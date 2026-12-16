@@ -23,15 +23,72 @@
 # Image ids are kitty-window-wide, so two panes drawing images under the same
 # id at once show each other's picture.
 # TMUX_KITTY_REWRAP_LOG=<file> logs each forwarded command's control part.
-import base64, os, re, subprocess, sys, time
+#
+# A program inside the pane may wrap its commands in tmux's passthrough
+# (ESC P tmux; ... ESC \\), which doubles every ESC inside it; the doubled ESC
+# before the terminator is dropped here so the command reaches kitty whole. A
+# command that still holds an ESC is malformed and is never forwarded: kitty
+# would log a parse error for each one. Dropped commands are reported to syslog
+# (or to TMUX_KITTY_REWRAP_ERRLOG=<file>): the first in full, then a count of
+# repeats at most once every kReportEverySecs.
+import base64, os, re, subprocess, sys, syslog, time
 
 APC = re.compile(rb'\x1b_G(.*?)\x1b\\', re.S)
 FILE_MEDIA = (b'f', b't', b's')
 CHUNK = 4096          # base64 bytes per chunk, kitty's limit
 kRemoteFps = 12
+kReportEverySecs = 600
 pane = sys.argv[1]
 log_path = os.environ.get('TMUX_KITTY_REWRAP_LOG')
 log = open(log_path, 'a', buffering=1) if log_path else None
+err_path = os.environ.get('TMUX_KITTY_REWRAP_ERRLOG')
+
+
+class Reporter:
+    """The first malformed command in full, then repeats as a periodic count."""
+
+    def __init__(self):
+        self.repeats = 0
+        self.last_report = None
+
+    def emit(self, text):
+        line = f'pane {pane}: {text}'
+        if err_path:
+            with open(err_path, 'a') as f:
+                f.write(f'{time.strftime("%H:%M:%S")} {line}\n')
+        else:
+            syslog.openlog('tmux-kitty-rewrap')
+            syslog.syslog(syslog.LOG_WARNING, line)
+
+    def malformed(self, body):
+        now = time.monotonic()
+        if self.last_report is None:
+            control = body.partition(b';')[0][:120]
+            self.emit('dropped a malformed kitty graphics command: '
+                      + repr(control)[2:-1])
+            self.last_report = now
+        else:
+            self.repeats += 1
+            self.flush(now)
+
+    def flush(self, now=None, final=False):
+        if not self.repeats:
+            return
+        if final or now - self.last_report >= kReportEverySecs:
+            self.emit(f'last message repeated {self.repeats} times')
+            self.repeats = 0
+            self.last_report = now if now is not None else time.monotonic()
+
+
+reporter = Reporter()
+
+
+def clean(body):
+    """The command with tmux passthrough's doubled terminator ESC removed, or
+    None when it still holds an ESC."""
+    if body.endswith(b'\x1b'):
+        body = body[:-1]
+    return None if b'\x1b' in body else body
 
 
 def parse(body):
@@ -209,9 +266,12 @@ while chunk := sys.stdin.buffer.read1(65536):
     end = 0
     ready = None
     for m in APC.finditer(buf):
-        body = m.group(1)
-        held.append(translate(body))
         end = m.end()
+        body = clean(m.group(1))
+        if body is None:
+            reporter.malformed(m.group(1))
+            continue
+        held.append(translate(body))
         if not re.search(rb'(^|,)m=1(,|;|$)', body.partition(b';')[0]):
             ready = len(held)
     if ready:
@@ -226,3 +286,4 @@ while chunk := sys.stdin.buffer.read1(65536):
     tail = buf[end:]
     start = tail.rfind(b'\x1b_G')
     buf = tail[start:] if start != -1 else tail[-2:]
+reporter.flush(final=True)
