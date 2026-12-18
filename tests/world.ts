@@ -102,6 +102,8 @@ export type BootOpts = {
   unreachable?: boolean
   // a reverse tunnel to the client listens on localhost:2222
   tunnel?: boolean
+  // CLAUDE_CODE_IMAGE_THUMBNAILS as the session sees it
+  thumbnails?: string
 }
 export const HOME = '/Users/x'
 export const TMP = '/t'
@@ -118,6 +120,7 @@ export function boot(on: On, o: BootOpts = {}): World {
     const name = (e as { name: string }).name
     if (name === 'TMUX') return { value: o.tmux !== 'none' && o.tmux ? '/tmp/tmux-501/default,1,0' : undefined } as never
     if (name === 'SSH_CONNECTION') return { value: o.sshConnection } as never
+    if (name === 'CLAUDE_CODE_IMAGE_THUMBNAILS') return { value: o.thumbnails } as never
     if (name === 'TMUX_PANE') return { value: o.tmux !== 'none' && o.tmux ? '%3' : undefined } as never
     return { value: undefined } as never
   })

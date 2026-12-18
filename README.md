@@ -5,6 +5,9 @@ transcript itself.
 
 - **Pasted images** draw under your message, in the CLI too.
 - **Images Claude reads** with the Read tool draw under the Read row.
+- In Claude Code 2.1.353 and later, the fullscreen transcript draws its own
+  thumbnails of these two, so the mod leaves them to it. With
+  `CLAUDE_CODE_IMAGE_THUMBNAILS=0`, or outside fullscreen, the mod draws them.
 - **`show_image` / `show_video`**: tools Claude calls on its own after visual
   work (a screenshot, a chart, a recording). They support a before/after
   compare, a changes and checks sidebar, and version history. Videos autoplay,

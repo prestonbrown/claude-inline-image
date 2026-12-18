@@ -7,6 +7,7 @@ import {
   FRAMES_CAP_KB, frameFile, identity, narrowArgv, isPng, leadArgv, leadFrom, looseName, newCtx, pictureCopy, planVideo, pngDims, pruneNames,
   shiftTimes, tooBig, totalFrames, VIDEO,
 } from './media'
+import { hostDrawsThumbnails } from './host'
 import { noDraw, noFfmpeg, type Notice, noticeOf } from './notices'
 import { PasteBook, type PastedPicture } from './pasted'
 import {
@@ -106,6 +107,8 @@ const freshCalls = new Set<string>()
 const notices = new Map<string, Notice>()
 // A drawn row is kept and handed back while nothing about it changed.
 let version = 0
+// What the host says about its own image thumbnails, read at session start.
+let host: { version?: string; thumbnails?: string } = {}
 const versions = new Map<string, number>()
 const drawn = new Map<string, { key: string; tree: unknown }>()
 const shownById = new Map<string, Shown>()
@@ -583,7 +586,13 @@ export const register: Register = on => {
     reach.clear()
     toldSilent.clear()
     const pending = next(e)
-    starting = pending.then(st => startSession($, st.cwd))
+    const hostRead = Promise.all([
+      $.session.version().then(v => v.base ?? v.version).catch(() => undefined),
+      $.env.get('CLAUDE_CODE_IMAGE_THUMBNAILS').catch(() => undefined),
+    ]).then(([v, t]) => {
+      host = { version: v, thumbnails: t }
+    })
+    starting = pending.then(st => startSession($, st.cwd)).then(async s => (await hostRead, s))
     const started = await pending
     const s = await starting
     // Frames a week old go, then the cache is trimmed to its cap; a row that
@@ -890,6 +899,7 @@ export const register: Register = on => {
     if (e.surface !== 'terminal') return next(e)
     const pictures = pasted.claim(e.requestId, e.props.text)
     if (!pictures?.length) return next(e)
+    if (hostDrawsThumbnails(host.version, host.thumbnails, e.viewport?.isFullscreen)) return next(e)
     const own = await next(e)
     const { Box, Image } = $.ui.resolve(e)
     return (
@@ -914,6 +924,7 @@ export const register: Register = on => {
     if (e.props.tool !== 'Read' || out?.type !== 'image' || !out.file) {
       return next(e)
     }
+    if (e.surface === 'terminal' && hostDrawsThumbnails(host.version, host.thumbnails, e.viewport?.isFullscreen)) return next(e)
     let png: string | undefined = out.file.base64
     if (out.file.type !== 'image/png') {
       let pending = converted.get(e.props.tool_use_id)
